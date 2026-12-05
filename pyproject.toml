@@ -7,6 +7,8 @@ name = "slidecut"
 version = "0.10.10"
 description = "Converte apresentacoes e documentos para PDF e corta em capitulos nas paginas divisoras coloridas."
 readme = "README.md"
+license = {file = "LICENSE"}
+authors = [{name = "Alex Moreira"}]
 requires-python = ">=3.10"
 dependencies = [
     "pymupdf>=1.24",

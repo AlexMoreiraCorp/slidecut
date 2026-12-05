@@ -1,5 +1,20 @@
 # slidecut
 
+## Licença e autoria
+
+O slidecut é distribuído sob a [GNU Affero General Public License, versão 3](LICENSE)
+(`AGPL-3.0-only`). Copyright (c) 2026 Alex Moreira. A atribuição do projeto é
+**Alex Moreira Productions**.
+
+A licença permite usar, estudar, modificar e redistribuir o programa, observadas
+suas condições de disponibilização do código-fonte e preservação dos avisos.
+O programa é fornecido sem garantia. As dependências e ferramentas externas
+mantêm suas próprias licenças; a licença do slidecut não transfere a autoria
+desses componentes. O PyMuPDF, usado pelo programa, possui opção de licença
+AGPL e opção comercial da Artifex.
+
+Repositório mantido por [AlexMoreiraCorp](https://github.com/AlexMoreiraCorp).
+
 Converte apresentações e documentos para PDF e **corta em capítulos nos slides divisores coloridos** —
 aqueles slides de fundo chapado que anunciam um tema novo.
 
