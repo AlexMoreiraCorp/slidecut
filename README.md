@@ -15,37 +15,38 @@ AGPL e opção comercial da Artifex.
 
 Repositório mantido por [AlexMoreiraCorp](https://github.com/AlexMoreiraCorp).
 
-Converte apresentações e documentos para PDF e **corta em capítulos nos slides divisores coloridos** —
-aqueles slides de fundo chapado que anunciam um tema novo.
+O Slidecut organiza páginas e slides, sugere divisões por cor e exporta arquivos separados ou uma única cópia. Abra o aplicativo e escolha a tarefa.
 
-A cor do divisor é **detectada sozinha**: o programa procura a cor forte que se repete ao longo do
-arquivo. Não há cor fixa no código, então funciona com qualquer template.
+| Opção | Entrada e resultado |
+|---|---|
+| **Converter em PDF, cortar e editar** | Abra um PDF, uma apresentação ou um documento. Organize as páginas e exporte os cortes em PDF. Selecione **1 página por folha** para manter o layout original. |
+| **Cortar slides** | Abra PPT ou PPTX no Windows com Microsoft PowerPoint instalado. O programa usa PNGs temporários para a prévia e exporta slides nativos editáveis no formato da apresentação inicial, sem passar por PDF. |
+| **Só converter e organizar** | Converta em PDF ou Word, agrupe páginas ou selecione **Editar, comprimir e assinar PDF**. Um arquivo de outro formato ganha uma cópia temporária em PDF para edição. |
+
+### Editor de PDF
+
+Selecione **Inserir texto**, digite uma linha e clique na posição desejada. Para realçar, arraste o mouse sobre o trecho. Também é possível girar a página, desenhar uma assinatura ou inserir uma imagem PNG/JPEG. A assinatura é visual, sem certificado digital. A edição insere conteúdo sobre a página e preserva seu texto original. Alterar um documento já assinado pode invalidar assinaturas existentes na cópia.
+
+Use **Salvar cópia** para otimizar o PDF. A opção **Compactar imagens** reduz a resolução de imagens grandes para 144 dpi e pode diminuir a nitidez. A economia depende do conteúdo. Agrupar páginas para impressão tem outra finalidade, economizar papel.
 
 ## Instalação (usuário final)
+
+Baixe o instalador e o arquivo de verificação SHA-256 na [versão mais recente](https://github.com/AlexMoreiraCorp/slidecut/releases/latest). Para atualizar, mantenha a pasta de instalação atual. Salve o projeto e feche as janelas antigas antes de concluir a instalação.
+
+O Slidecut 0.11.1 verifica atualizações ao iniciar, a cada seis horas e pelo botão **Verificar atualização**. Nas versões com verificação apenas na inicialização, feche e reabra o aplicativo com acesso à internet. Clique no aviso de nova versão para baixar e conferir o instalador. Se a versão antiga não exibir o aviso ou não conseguir abrir o instalador, use o link acima.
 
 Rode `slidecut-setup-X.Y.Z.exe`. Ele instala o programa, cria o atalho na área de trabalho
 (opcional) e no menu iniciar, e registra o desinstalador no Painel de Controle.
 
 ### Conversão de slides e documentos
 
-Cortar um PDF não exige nada além do programa. Converter apresentações e documentos exige um
-conversor, e o slidecut usa o que a máquina já tiver:
+Cortar um PDF não exige nenhum conversor adicional.
 
-1. **Microsoft Office**, se instalado. É o caminho preferido: quem renderiza é o próprio
-   PowerPoint/Word/Excel, então o PDF sai idêntico ao que o autor via, e é mais rápido
-   (~2s contra ~5s do LibreOffice num arquivo pequeno).
-2. **LibreOffice**, quando não há Office — e também quando o Office falha.
+A conversão em PDF tenta o **LibreOffice** primeiro. O **Microsoft Office** é a alternativa quando o LibreOffice falta ou não consegue converter o arquivo. O corte nativo de slides exige o **Microsoft PowerPoint**.
 
-**Os dois se completam, e vale ter ambos.** Existem arquivos que o PowerPoint abre e desenha na
-tela, mas se recusa a exportar: falham tanto `SaveAs` para PDF quanto `SaveCopyAs` para `.pptx`.
-Nesses casos o LibreOffice é o único que dá conta. Por isso o instalador oferece baixá-lo
-(~350 MB, marcado por padrão) para quem ainda não o tem, mesmo em máquinas com Office —
-conferindo o SHA-256 publicado pela The Document Foundation antes de executar.
+Quando o LibreOffice está ausente, o instalador oferece baixá-lo. Essa etapa é opcional.
 
-Quem já tem LibreOffice não vê essa opção, e ela pode ser desmarcada por quem não quiser.
-
-O programa nunca fecha um Office que já estava aberto: se você estiver com o PowerPoint em uso, ele
-se conecta à sua sessão para exportar e a deixa exatamente como estava.
+Se o PowerPoint estiver aberto, o programa se conecta à sessão para exportar as cópias e mantém a sessão aberta.
 
 ## Instalação (desenvolvimento)
 
@@ -96,18 +97,24 @@ Variável de ambiente `SLIDECUT_SOFFICE` aponta para o executável do LibreOffic
 .venv/Scripts/python.exe -m slidecut.gui
 ```
 
-Fluxo em duas telas:
+### Organizar e retomar o trabalho
 
-1. **Escolher o arquivo** — arrastando para a janela ou pelo seletor. Se não for PDF, o programa
-   diz qual conversor vai usar e pede confirmação. O arquivo original nunca é alterado.
-2. **Escolher os cortes.** Todas as páginas aparecem como miniaturas. A detecção por cor entra
-   apenas como **sugestão inicial** — quem decide é você, marcando e desmarcando páginas.
-   Isso cobre o que a cor não pega: slide só com título, divisor com foto de fundo, template
-   sem cor chapada.
+Arraste o arquivo para a tela inicial ou use **Escolher arquivo**. Nos modos de corte, revise as marcas sugeridas pela cor dos divisores. Use **Gerar cortes** para separar capítulos ou **Exportar arquivo único** para reunir as páginas incluídas na ordem da grade. Os arquivos existentes são preservados. Se um nome já estiver em uso, a nova cópia recebe um número adicional.
+
+| Ação | Como usar |
+|---|---|
+| Mover | Arraste a miniatura até a posição desejada ou selecione **Mover para…**. |
+| Duplicar ou excluir | Selecione a miniatura e use **Ctrl+D** ou **Delete**. Isso altera somente o projeto. |
+| Mesclar | **+ Mesclar** acrescenta arquivos ao final. Ao misturar PPT e PPTX, a saída usa o formato da apresentação com que o projeto começou. |
+| Desfazer ou refazer | Use **Ctrl+Z** ou **Ctrl+Y**. O histórico da grade mantém até 50 etapas por sessão. |
+| Ampliar | Dê dois cliques ou use **F11**. Navegue com as setas e volte com **Esc**. |
+| Retomar | **Ctrl+S** salva um projeto local `.slidecut`. Use **Abrir projeto** na tela inicial. |
+
+O projeto da grade guarda caminhos locais, ordem, cortes, exclusões, nomes e opções de impressão. Mantenha os originais intactos no mesmo local. Para preservar anotações ou assinaturas do editor de PDF, salve uma cópia em PDF.
 
 Cada página marcada abre um capítulo novo e ganha um campo de nome editável, já preenchido com
 o texto da própria página. Útil quando o corte cai numa página de conteúdo, cujo texto corrido
-daria um nome ruim. Abaixo do campo aparece o nome exato que o arquivo vai receber.
+daria um nome ruim. Abaixo do campo aparece uma prévia do nome do arquivo.
 
 ### Marcar, ver e nomear
 
@@ -171,7 +178,7 @@ Páginas antes do primeiro divisor viram um capítulo `Abertura`.
 .venv/Scripts/python.exe -m pytest --cov=slidecut
 ```
 
-Testes lentos (`-m slow`) sobem o LibreOffice de verdade e são pulados se ele não estiver instalado.
+Testes de integração usam o LibreOffice e o PowerPoint instalados. Cada teste exige seu conversor correspondente.
 
 | Módulo | Responsabilidade |
 |---|---|
@@ -183,32 +190,18 @@ Testes lentos (`-m slow`) sobem o LibreOffice de verdade e são pulados se ele n
 | `preview.py` | Miniatura e legenda de cada página |
 | `core.py` | Fluxo compartilhado: automático (`process`) e manual (`prepare` + `cut_at`) |
 | `cli.py` | Argumentos, relatório e código de saída |
-| `gui.py` | Janela: escolha do arquivo e seleção manual dos cortes |
+| `gui.py`, `home.py`, `editing.py` | Menu, grade de edição e histórico |
+| `project.py` | Ordem das páginas, projetos locais e exportação |
+| `powerpoint.py` | Prévia e cortes editáveis via PowerPoint |
+| `pdf_editor.py` | Edição, assinatura visual e compactação de PDF |
 | `resources.py` | Localiza o ícone, no fonte e no executável congelado |
 | `theme.py` | Cores, fontes e estilos ttk da janela |
 
 A CLI continua 100% automática (útil em lote); o modo manual existe só na interface gráfica.
 
-## Sistema visual
-
-A janela segue uma regra só: **laranja quer dizer "cortar aqui", e nada mais.** Nenhum botão
-decorativo, nenhum destaque gratuito usa laranja — assim a interface fala a mesma língua do
-conteúdo, já que o programa procura justamente slides divisores coloridos. O único botão
-preenchido de laranja é o que gera os cortes.
-
-O resto é azul-tinta no cabeçalho e papel cinza-frio na área de trabalho, como uma mesa de luz
-onde se inspecionam páginas. Tipografia: Bahnschrift (DIN, sinalização técnica) nos rótulos,
-Segoe UI no texto, Cascadia Mono nos números de página. Os tokens estão em `theme.py`.
-
-Na folha de contato, cada corte marcado abre uma faixa de capítulo e as páginas se reagrupam
-embaixo dela — dá para ver os arquivos se formando antes de gerar. O rearranjo é adiado 120 ms
-após o último clique e leva cerca de 0,3 s numa folha de 145 páginas; marcar várias páginas
-seguidas não custa nada.
-
 ## Vários arquivos de uma vez (lote)
 
-Duas abas no topo da tela inicial — "Um arquivo" e "Vários arquivos de uma vez" — trocam de modo
-com um clique. É a primeira coisa que aparece ao abrir o programa, não um link escondido.
+Use **Processar em lote** para aplicar uma operação a vários arquivos separadamente. Use **+ Mesclar** na grade quando quiser reuni-los no mesmo projeto.
 
 **Arrastar vários arquivos direto na tela também funciona.** Ao soltar mais de um arquivo na zona
 de arrastar, o programa pergunta se você quer processá-los em lote; se responder que não, usa
@@ -216,10 +209,10 @@ só o primeiro. Se os arquivos tiverem formatos diferentes, uma segunda pergunta
 com todos ou manter só os do formato mais comum entre eles.
 
 Na lista do lote dá para adicionar mais arquivos, remover os que não interessam (selecionar e
-apertar Delete, ou o botão "Remover selecionado(s)") e limpar tudo. Aceita a mesma lista de
-formatos de sempre, dois modos:
+apertar Delete, ou o botão "Remover selecionado(s)") e limpar tudo. Há três opções de processamento.
 
-- **Cortar cada arquivo em capítulos** — cada entrada vai para sua própria subpasta dentro da
+- **Cortar slides em PPT ou PPTX** preserva o formato original de cada apresentação e usa os divisores por cor.
+- **Cortar em PDF** — cada entrada vai para sua própria subpasta dentro da
   pasta de saída escolhida, nomeada com o nome do arquivo original.
 - **Só converter para PDF** — todos os arquivos convertidos direto na pasta de saída, sem
   subpasta. Duas entradas que gerariam o mesmo nome de saída são detectadas e a segunda é

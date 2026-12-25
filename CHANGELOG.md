@@ -1,5 +1,20 @@
 # Notas de atualização
 
+## 0.11.1 — 2026-12-25
+
+- O ícone de duas páginas com o S identifica o executável, a janela e os atalhos do Windows.
+- O botão **Verificar atualização** consulta o GitHub sob demanda. A consulta automática ocorre ao abrir o programa e a cada seis horas.
+- O instalador tem um arquivo de verificação de integridade por versão. O aplicativo pede confirmação antes de iniciar a atualização.
+
+## 0.11.0 — 2026-12-25
+
+- Nova tela inicial com três modos de trabalho e o mesmo símbolo S na janela e no executável.
+- Corte direto de PPT e PPTX pelo PowerPoint no Windows, inclusive em lote.
+- A grade permite mover, duplicar, excluir e mesclar páginas, ampliar a visualização e desfazer alterações. Projetos locais podem ser retomados com os originais disponíveis.
+- Exportação de uma única cópia ou de arquivos separados com proteção contra sobrescrita.
+- Editor de PDF com inserção de texto, realce, giro, assinatura visual e compactação opcional de imagens.
+- Correções na seleção com Shift, na troca de matriz pela sugestão automática e na contagem de capítulos vazios.
+
 ## 0.10.10 — 2026-09-23
 
 ### Selecionar um intervalo de páginas fora do corte

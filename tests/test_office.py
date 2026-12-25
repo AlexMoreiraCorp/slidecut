@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from slidecut import office
 from slidecut.errors import ConversionError
+
+
+@pytest.fixture(autouse=True)
+def isolate_running_session(monkeypatch):
+    monkeypatch.setattr(office, "_running_instance", lambda _: None)
 
 
 class FakePresentations:
@@ -44,6 +50,7 @@ class FakeWordDocument(FakeDocument):
 
 class FakeWordApp:
     def __init__(self, produced: Path):
+        self.AutomationSecurity = 2
         self.Documents = FakeDocuments(produced)
         self.quit_called = False
         self.Visible = True
@@ -55,6 +62,7 @@ class FakeWordApp:
 
 class FakeApp:
     def __init__(self, produced: Path):
+        self.AutomationSecurity = 2
         self.Presentations = FakePresentations(produced)
         self.quit_called = False
         self.Visible = True
@@ -78,6 +86,40 @@ def test_can_convert_rejects_formats_office_cannot_open():
 
 def test_can_convert_is_case_insensitive():
     assert office.can_convert(".PPTX")
+
+
+@pytest.mark.parametrize("extension,collection", [
+    (".ppt", "Presentations"), (".doc", "Documents"), (".xls", "Workbooks")
+])
+@pytest.mark.parametrize("fail", [True, False])
+def test_pdf_export_disables_macros_only_during_open(
+    tmp_path, monkeypatch, extension, collection, fail
+):
+    app = Mock(AutomationSecurity=2)
+    doc = Mock()
+
+    def open_document(*args, **kwargs):
+        assert app.AutomationSecurity == 3
+        if fail:
+            raise RuntimeError("Erro de leitura")
+        return doc
+
+    def save(*args, **kwargs):
+        assert app.AutomationSecurity == 2
+        (tmp_path / "aula.pdf").write_bytes(b"%PDF")
+
+    getattr(app, collection).Open.side_effect = open_document
+    doc.SaveAs.side_effect = doc.SaveAs2.side_effect = doc.ExportAsFixedFormat.side_effect = save
+    monkeypatch.setattr(office, "_running_instance", lambda _: app)
+    source = tmp_path / f"aula{extension}"
+    if fail:
+        with pytest.raises(ConversionError, match="Erro de leitura"):
+            office.to_pdf(source, tmp_path)
+    else:
+        assert office.to_pdf(source, tmp_path).is_file()
+        doc.Close.assert_called_once()
+    assert app.AutomationSecurity == 2
+    app.Quit.assert_not_called()
 
 
 def test_to_pdf_drives_powerpoint_and_returns_the_pdf(tmp_path, monkeypatch):

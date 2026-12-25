@@ -240,12 +240,13 @@ def convert_document(
             agrupado = Path(workdir) / "agrupado.pdf"
             pdf_path = layout.group_pages(pdf_path, agrupado, per_sheet=per_sheet)
 
+        output = pdf_path
         if to == "docx":
             _notify(on_progress, "Convertendo em documento do Word...")
-            alvo = docx.pdf_to_docx(pdf_path, outdir / f"{source.stem}.docx")
-        else:
-            alvo = outdir / f"{source.stem}.pdf"
-            shutil.copyfile(pdf_path, alvo)
+            output = docx.pdf_to_docx(pdf_path, Path(workdir) / "convertido.docx")
+        with (output.open("rb") as stream,
+              split.new_output(outdir / f"{source.stem}.{to}") as (alvo, handle)):
+            shutil.copyfileobj(stream, handle)
 
     _notify(on_progress, f"Gravado: {alvo.name}")
     return alvo
@@ -288,6 +289,7 @@ def process_batch(
     """
     outdir = Path(outdir).expanduser()
     results: list[BatchItemResult] = []
+    completed: dict[Path, BatchItemResult] = {}
     total = len(sources)
 
     for index, raw_source in enumerate(sources, start=1):
@@ -297,6 +299,9 @@ def process_batch(
         try:
             source = Path(raw_source).expanduser()
             _notify_item(on_item, index, total, source)
+            if source in completed:
+                results.append(completed[source])
+                continue
             _notify(on_progress, f"Processando {source.name}...")
             result = process(
                 source,
@@ -311,7 +316,8 @@ def process_batch(
                 suffix=suffix,
                 numbered=numbered,
             )
-            results.append(BatchItemResult(source, ok=True, written=result.written))
+            completed[source] = BatchItemResult(source, ok=True, written=result.written)
+            results.append(completed[source])
         except Exception as exc:
             source = Path(str(raw_source))
             with contextlib.suppress(Exception):

@@ -68,6 +68,17 @@ def test_check_for_update_is_none_when_already_up_to_date():
     assert resultado is None
 
 
+def test_manual_query_distinguishes_network_failure_from_current_version():
+    def offline(url):
+        raise OSError("offline")
+
+    with pytest.raises(updates.UpdateCheckError, match="conexão"):
+        updates.query_update("1.0.0", offline)
+    with pytest.raises(updates.UpdateCheckError, match="identificar"):
+        updates.query_update("1.0.0", lambda url: "https://x/releases/tag/v2.0.0-beta")
+    assert updates.query_update("1.0.0", lambda url: "https://x/releases/tag/v1.0.0") is None
+
+
 def test_check_for_update_is_none_when_the_network_fails():
     """Sem internet, ou GitHub fora do ar: o app segue normal, sem travar nem avisar errado."""
     def falha(_url):

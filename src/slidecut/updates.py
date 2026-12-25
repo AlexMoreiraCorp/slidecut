@@ -15,9 +15,8 @@ depois de testadas de verdade:
 O redirecionamento nao tem cota nem cache relevante, e continua apontando para
 um release de verdade.
 
-Qualquer falha (sem internet, GitHub fora do ar, resposta inesperada) e
-silenciosa: checar atualizacao nunca pode atrapalhar quem so quer cortar um
-PDF.
+As consultas automáticas falham em silêncio. A consulta manual explica se o
+GitHub não respondeu ou se não há uma versão mais recente.
 
 Baixar e instalar so acontece se o usuario pedir explicitamente (a janela
 sempre confirma antes). O instalador baixado e conferido contra um checksum
@@ -39,12 +38,16 @@ REPO = "AlexMoreiraCorp/slidecut"
 RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
 VERSION_URL = RELEASES_URL
 
-_VERSION_RE = re.compile(r"/releases/tag/v?([0-9]+\.[0-9]+\.[0-9]+)")
+_VERSION_RE = re.compile(r"/releases/tag/v?([0-9]+\.[0-9]+\.[0-9]+)/?(?:[?#].*)?$")
 _VERSION_TUPLE_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 _HEX_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 Fetcher = Callable[[str], str]
 BytesFetcher = Callable[[str], bytes]
+
+
+class UpdateCheckError(Exception):
+    """A consulta não conseguiu determinar a versão publicada."""
 
 
 class UpdateDownloadError(Exception):
@@ -102,20 +105,32 @@ def _fetch_bytes_from_github(url: str) -> bytes:
         return response.read()
 
 
-def check_for_update(
+def query_update(
     current_version: str, fetch: Fetcher = _fetch_from_github
 ) -> UpdateAvailable | None:
-    """Devolve a versao nova disponivel, ou None (nada novo, ou a checagem falhou)."""
+    """Retorna None somente quando a versão publicada não é mais recente."""
     try:
-        text = fetch(VERSION_URL)
-    except Exception:
-        return None
-
-    remote_version = parse_version(text)
-    if remote_version is None or not is_newer(current_version, remote_version):
+        remote_version = parse_version(fetch(VERSION_URL))
+    except Exception as exc:
+        raise UpdateCheckError(
+            "Não foi possível consultar o GitHub. Confira a conexão e tente novamente."
+        ) from exc
+    if remote_version is None:
+        raise UpdateCheckError("Não consegui identificar a versão publicada no GitHub.")
+    if not is_newer(current_version, remote_version):
         return None
 
     return UpdateAvailable(version=remote_version)
+
+
+def check_for_update(
+    current_version: str, fetch: Fetcher = _fetch_from_github
+) -> UpdateAvailable | None:
+    """Consulta silenciosa mantida para chamadas que não exigem diagnóstico."""
+    try:
+        return query_update(current_version, fetch)
+    except UpdateCheckError:
+        return None
 
 
 def installer_url(version: str) -> str:
@@ -165,5 +180,6 @@ def download_installer(
             "(checksum). Por segurança, ele não foi executado."
         )
 
-    target.write_bytes(installer_bytes)
+    with target.open("xb") as output:
+        output.write(installer_bytes)
     return target

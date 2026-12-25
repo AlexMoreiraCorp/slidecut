@@ -19,7 +19,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 CANVAS = 512
-ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
+ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256]
 
 BACKGROUND = (30, 58, 95)
 PAGE = (255, 255, 255)
@@ -41,7 +41,7 @@ PIECES = [
 ]
 
 
-def _render_piece() -> Image.Image:
+def _render_piece(mark: bool) -> Image.Image:
     """Uma parte do documento: pagina branca com faixa colorida no topo."""
     scale = SUPERSAMPLE
     width, height = (PIECE_SIZE[0] * scale, PIECE_SIZE[1] * scale)
@@ -56,15 +56,25 @@ def _render_piece() -> Image.Image:
     # Quadra os cantos de cima do corpo branco, senao a faixa reaparece nos vaos.
     draw.rectangle((0, band, width - 1, band + radius), fill=PAGE)
 
-    margin = 34 * scale
+    margin = 26 * scale
     line_height = 13 * scale
     for row, fraction in enumerate((1.0, 0.62)):
         top = band + (34 * scale) + row * (30 * scale)
-        right = margin + (width - 2 * margin) * fraction
+        right = margin + (width - 2 * margin - (94 * scale if mark else 0)) * fraction
         draw.rounded_rectangle(
             (margin, top, right, top + line_height), line_height // 2, fill=TEXT_LINE
         )
 
+    if mark:
+        # S geométrico na página inferior. Não depende de fontes do Windows.
+        x, y = 200 * scale, 65 * scale
+        for top, start in [(0, 90), (34, 270)]:
+            left = 0 if top == 0 else 27
+            draw.arc((x + left * scale, y + top * scale, x + (left + 56) * scale,
+                      y + (top + 56) * scale), start, start + 180, fill=BACKGROUND, width=22 * scale)
+        for a, b, c in [(28, 0, 80), (28, 34, 55), (3, 68, 55)]:
+            draw.rectangle((x + a * scale, y + b * scale, x + c * scale, y + (b + 22) * scale),
+                           fill=BACKGROUND)
     return piece
 
 
@@ -77,8 +87,8 @@ def build_icon() -> Image.Image:
         (0, 0, size - 1, size - 1), BG_RADIUS * scale, fill=BACKGROUND
     )
 
-    piece = _render_piece()
-    for center_x, center_y, angle in PIECES:
+    for index, (center_x, center_y, angle) in enumerate(PIECES):
+        piece = _render_piece(mark=index == 1)
         rotated = piece.rotate(angle, resample=Image.BICUBIC, expand=True)
 
         shadow = Image.new("RGBA", rotated.size, (0, 0, 0, 0))

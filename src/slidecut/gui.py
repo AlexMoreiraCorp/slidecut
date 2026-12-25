@@ -27,8 +27,22 @@ import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, analyze, convert, core, layout, preview, resources, theme, titles
-from . import updates
+from . import (
+    __version__,
+    analyze,
+    convert,
+    core,
+    home,
+    layout,
+    preview,
+    project,
+    resources,
+    split,
+    theme,
+    titles,
+    updates,
+)
+from .editing import PPT_TYPES, SheetEditor
 from .errors import SlidecutError
 
 try:  # arrastar arquivo para a janela; a aplicacao funciona sem isso
@@ -39,6 +53,7 @@ except ImportError:  # pragma: no cover - depende do ambiente
 
 WINDOW_TITLE = "slidecut"
 VERSION_LABEL = f"v{__version__}"
+UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000
 CREDIT = "Desenvolvido por Alex Moreira Productions"
 WINDOW_WIDTH, WINDOW_HEIGHT = 1320, 860
 """Tamanho alvo numa tela grande. fit_window_geometry() encolhe isto para caber
@@ -89,7 +104,8 @@ LAYOUT_CHOICES = [
 ]
 
 MODE_CHOICES = [
-    ("Cortar", "cortar"),
+    ("Converter em PDF, cortar e editar", "cortar"),
+    ("Cortar slides", "slides"),
     ("Só converter e organizar", "converter"),
 ]
 
@@ -112,7 +128,7 @@ PRIMARY_TYPES = [
 def conversion_prompt(source: Path, converter_name: str) -> str:
     """Pergunta mostrada antes de converter um arquivo que nao e PDF."""
     return (
-        f"{source.name} precisa virar PDF antes de ser cortado.\n\n"
+        f"Preparar {source.name} em PDF para este modo?\n\n"
         f"A conversão é feita pelo {converter_name} e não altera o arquivo original.\n\n"
         "Converter agora?"
     )
@@ -120,7 +136,7 @@ def conversion_prompt(source: Path, converter_name: str) -> str:
 
 def no_converter_message(source: Path) -> str:
     return (
-        f"{source.name} precisa virar PDF antes de ser cortado, mas este computador "
+        f"Este modo precisa de uma cópia de {source.name} em PDF. Este computador "
         "não tem Microsoft Office nem LibreOffice.\n\n"
         "Instale um dos dois, ou abra um arquivo que já seja PDF."
     )
@@ -167,7 +183,7 @@ def selection_summary(selected: int, total: int, excluded: int = 0) -> str:
 
 def filename_preview(
     number: int, title: str, prefix: str = "", suffix: str = "",
-    fallback: str = "", numbered: bool = True,
+    fallback: str = "", numbered: bool = True, extension: str = "pdf", ascii_only: bool = False,
 ) -> str:
     """Nome exato que o arquivo vai receber, para mostrar embaixo do campo.
 
@@ -176,8 +192,8 @@ def filename_preview(
     resultado montado, escolher um prefixo vira tentativa e erro.
     """
     escolhido = title.strip() or fallback.strip()
-    nome = titles.decorate(escolhido, prefix, suffix)
-    return f"{number:02d} - {nome}.pdf" if numbered else f"{nome}.pdf"
+    nome = titles.decorate(escolhido, prefix, suffix, ascii_only)
+    return (f"{number:02d} - " if numbered else "") + f"{nome}.{extension}"
 
 
 def inspector_label(index: int, total: int) -> str:
@@ -375,7 +391,10 @@ class Tooltip:
 
 
 # ------------------------------------------------------------------ janela
-class SlidecutApp:
+class SlidecutApp(SheetEditor):
+    _extra_height = CARD_EXTRA_HEIGHT
+    _thumb_width = THUMBNAIL_WIDTH
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title(f"{WINDOW_TITLE} {VERSION_LABEL}")
@@ -389,6 +408,8 @@ class SlidecutApp:
         apply_window_icon(root)
 
         self.fonts = theme.Fonts(root)
+        self._compact = self.fonts.body.metrics("linespace") > 22
+        self._extra_height = max(CARD_EXTRA_HEIGHT, self.fonts.small.metrics("linespace") * 12 + 60)
         theme.apply(root, self.fonts)
 
         self.workdir = Path(tempfile.mkdtemp(prefix="slidecut-gui-"))
@@ -408,7 +429,6 @@ class SlidecutApp:
         self.cards: dict[int, dict] = {}
         self.thumbnail_images: list[tk.PhotoImage] = []
         self.chapter_bands: list[ttk.Frame] = []
-        self._suggested: set[int] = set()
         self._placement: dict[int, tuple[int, int]] = {}
         self._reflow_job: str | None = None
         self._events: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -416,6 +436,7 @@ class SlidecutApp:
         """Pagina aberta no painel de inspecao — "estou olhando esta"."""
         self._matrix_page: int | None = None
         self._keep_anchor: int | None = None
+        self._updating_marks = False
         """Ultima pagina clicada (sem Shift) na marca fora-do-corte — Shift+clique
         noutra pagina aplica o mesmo estado a todo o intervalo entre as duas."""
         self._inspect_image: tk.PhotoImage | None = None
@@ -433,7 +454,7 @@ class SlidecutApp:
         self._show_open()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.after(30, self._drain_events)
+        self._event_job = self.root.after(30, self._drain_events)
         self._check_for_update()
 
     # ------------------------------------------------------------- chrome
@@ -442,29 +463,25 @@ class SlidecutApp:
         bar.pack(fill="x")
         bar.pack_propagate(False)
 
-        mark = tk.Canvas(bar, width=30, height=32, background=theme.INK,
-                         highlightthickness=0, bd=0)
-        mark.pack(side="left", padx=(18, 10))
-        mark.create_rectangle(1, 6, 19, 13, fill=theme.CUT, outline="")
-        mark.create_rectangle(1, 12, 19, 18, fill="#DCE3EA", outline="")
-        mark.create_rectangle(8, 16, 26, 23, fill=theme.CUT, outline="")
-        mark.create_rectangle(8, 22, 26, 28, fill="#DCE3EA", outline="")
-
+        home.brand_icon(bar, size=32, background=theme.INK).pack(side="left", padx=(18, 10))
         ttk.Label(bar, text="SLIDECUT", style="Brand.TLabel").pack(side="left")
         tk.Label(bar, text=VERSION_LABEL, font=self.fonts.tiny, background=theme.INK,
                 foreground=theme.CUT, padx=0).pack(side="left", padx=(6, 0), pady=(6, 0))
+        self._checking = self._manual_check = self._updating = False
+        self.check_button = tk.Button(
+            bar, text="Verificar atualização", command=lambda: self._begin_update_check(manual=True),
+            font=self.fonts.small, bg=theme.INK_LINE, fg=theme.SURFACE,
+            activebackground=theme.FOCUS_DARK, activeforeground=theme.SURFACE,
+            relief="flat", bd=0, padx=12, pady=5, cursor="hand2",
+        )
+        self.check_button.pack(side="right", padx=18)
+        self.update_notice = tk.Button(
+            bar, command=self._on_update_notice_click, font=self.fonts.body_bold,
+            bg=theme.CUT_SOFT, fg=theme.INK, activebackground=theme.CUT,
+            activeforeground=theme.INK, relief="flat", bd=0, padx=12, pady=5, cursor="hand2",
+        )
         self.header_file = ttk.Label(bar, text="", style="BrandSub.TLabel")
         self.header_file.pack(side="left", padx=16)
-
-        # Aviso de atualizacao: escondido ate a checagem em segundo plano
-        # confirmar que existe uma versao mais nova. Clicavel — abre a pagina
-        # de downloads no navegador; o programa nunca baixa nem instala nada
-        # sozinho.
-        self.update_notice = tk.Label(
-            bar, text="", font=self.fonts.small, background=theme.INK,
-            foreground=theme.CUT, cursor="hand2",
-        )
-        self.update_notice.bind("<Button-1>", lambda _e: self._on_update_notice_click())
 
 
     def _build_credit_strip(self) -> None:
@@ -507,130 +524,13 @@ class SlidecutApp:
 
     # -------------------------------------------------------- tela: abrir
     def _build_open_screen(self) -> None:
-        self.open_screen = ttk.Frame(self.root, style="Paper.TFrame")
-
-        footer = tk.Frame(self.open_screen, background=theme.SURFACE, height=68)
-        footer.pack(side="bottom", fill="x")
-        footer.pack_propagate(False)
-        tk.Frame(footer, background=theme.EDGE, height=1).pack(fill="x")
-        self.open_status = ttk.Label(footer, text="", style="SurfaceMuted.TLabel")
-        self.open_status.pack(side="left", padx=24)
-        self.analyse_button = theme.RoundedButton(
-            footer, "ABRIR PÁGINAS", command=self._on_analyse,
-            kind="primary", fonts=self.fonts, background=theme.SURFACE, min_width=190)
-        self.analyse_button.pack(side="right", padx=24, pady=13)
-
-        outer = ttk.Frame(self.open_screen, style="Paper.TFrame")
-        outer.place(relx=0.5, rely=0.5, anchor="center")
-
-        card = tk.Frame(outer, background=theme.SURFACE, highlightthickness=1,
-                        highlightbackground=theme.EDGE, highlightcolor=theme.EDGE)
-        card.pack()
-
-        self._build_mode_tabs(card, active="single")
-
-        inner = ttk.Frame(card, style="Surface.TFrame", padding=(36, 30, 36, 26))
-        inner.pack()
-
-        ttk.Label(inner, text="A B R I R   A R Q U I V O",
-                  style="SurfaceSection.TLabel").pack(anchor="w")
-        ttk.Label(inner, text="Escolha a apresentação, o documento",
-                  style="SurfaceTitle.TLabel").pack(anchor="w", pady=(10, 0))
-        ttk.Label(inner, text="ou o PDF que você quer cortar.",
-                  style="SurfaceTitle.TLabel").pack(anchor="w")
-
-        self.drop_zone = tk.Frame(inner, background=theme.SURFACE_SUNK,
-                                  highlightthickness=1, highlightbackground="#C4CED9")
-        self.drop_zone.pack(fill="x", pady=(20, 0), ipady=22)
-
-        icon = tk.Canvas(self.drop_zone, width=54, height=44,
-                         background=theme.SURFACE_SUNK, highlightthickness=0)
-        icon.pack(pady=(4, 8))
-        icon.create_rectangle(2, 4, 32, 14, fill="#C4D0DC", outline="")
-        icon.create_rectangle(2, 12, 32, 20, fill="#E9EEF3", outline="")
-        icon.create_rectangle(14, 20, 44, 30, fill=theme.CUT, outline="")
-        icon.create_rectangle(14, 28, 44, 38, fill="#F2F6FA", outline="")
-
-        self.drop_label = ttk.Label(self.drop_zone, text="Arraste o(s) arquivo(s) para cá",
-                                    style="SunkTitle.TLabel")
-        self.drop_label.pack()
-        ttk.Label(self.drop_zone, text="pptx · docx · pdf e outros",
-                  style="SunkFaint.TLabel").pack(pady=(6, 12))
-        self.pick_input_button = theme.RoundedButton(
-            self.drop_zone, "Procurar no computador", command=self._pick_input,
-            kind="quiet", fonts=self.fonts, background=theme.SURFACE_SUNK,
-        )
-        self.pick_input_button.pack()
-
-        self.chosen_label = ttk.Label(inner, text="", style="SurfaceChosen.TLabel")
-        self.chosen_label.pack(anchor="w", pady=(14, 0))
-
-        ttk.Label(inner, text="P A S T A   D E   S A Í D A",
-                  style="SurfaceSection.TLabel").pack(anchor="w", pady=(18, 6))
-        outrow = ttk.Frame(inner, style="Surface.TFrame")
-        outrow.pack(fill="x")
-        self.outdir_var = tk.StringVar()
-        ttk.Entry(outrow, textvariable=self.outdir_var, width=48).pack(
-            side="left", fill="x", expand=True)
-        self.pick_outdir_button = theme.RoundedButton(
-            outrow, "Escolher...", command=self._pick_outdir,
-            kind="quiet", fonts=self.fonts, background=theme.SURFACE)
-        self.pick_outdir_button.pack(side="left", padx=(10, 0))
-
-        self.ascii_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(inner, text="Nomes de arquivo sem acento",
-                        variable=self.ascii_var).pack(anchor="w", pady=(14, 0))
-
-        # --- o que fazer com o arquivo ---
-        ttk.Label(inner, text="O   Q U E   F A Z E R",
-                  style="SurfaceSection.TLabel").pack(anchor="w", pady=(20, 6))
-        self.mode_var = tk.StringVar(value="cortar")
-        for rotulo, valor in MODE_CHOICES:
-            ttk.Radiobutton(inner, text=rotulo, value=valor, variable=self.mode_var,
-                            command=self._on_mode_changed).pack(anchor="w")
-
-        # Formato de saida: so faz sentido no modo converter.
-        self.target_row = ttk.Frame(inner, style="Surface.TFrame")
-        self.target_var = tk.StringVar(value="pdf")
-        ttk.Label(self.target_row, text="Converter para:",
-                  style="SurfaceMuted.TLabel").pack(side="left", padx=(20, 8))
-        ttk.Combobox(
-            self.target_row, state="readonly", width=26,
-            values=[rotulo for rotulo, _ in TARGET_CHOICES],
-            textvariable=tk.StringVar(value=TARGET_CHOICES[0][0]),
-        ).pack(side="left")
-        self.target_row.children["!combobox"].bind(
-            "<<ComboboxSelected>>", self._on_target_changed)
-        self.target_combo = self.target_row.children["!combobox"]
-
-        ttk.Label(inner, text="P Á G I N A S   P O R   F O L H A",
-                  style="SurfaceSection.TLabel").pack(anchor="w", pady=(18, 6))
-        self.per_sheet_var = tk.IntVar(value=DEFAULT_PER_SHEET)
-        self.layout_combo = ttk.Combobox(
-            inner, state="readonly", width=34,
-            values=[rotulo for rotulo, _ in LAYOUT_CHOICES],
-        )
-        self.layout_combo.current(
-            [valor for _, valor in LAYOUT_CHOICES].index(DEFAULT_PER_SHEET))
-        self.layout_combo.pack(anchor="w")
-        self.layout_combo.bind("<<ComboboxSelected>>", self._on_layout_changed)
-        ttk.Label(
-            inner,
-            text="Agrupar reduz as folhas para impressão; o tamanho do arquivo muda pouco.",
-            style="SurfaceFaint.TLabel", wraplength=440, justify="left",
-        ).pack(anchor="w", pady=(4, 0))
-
-        self.open_progress = ttk.Progressbar(
-            self.open_screen, mode="indeterminate", style="Cut.Horizontal.TProgressbar")
-
-        self._on_mode_changed()
-        self._enable_drop_target()
+        home.build_open_screen(self)
 
     def _enable_drop_target(self) -> None:
         if DND_FILES is None or not hasattr(self.root, "drop_target_register"):
-            self.drop_label.configure(text="Escolha o arquivo abaixo")
+            self.drop_label.configure(text="Escolha um arquivo")
             return
-        for widget in (self.drop_zone, self.drop_label):
+        for widget in (self.drop_zone, *self.drop_zone.winfo_children()):
             widget.drop_target_register(DND_FILES)
             widget.dnd_bind("<<Drop>>", self._on_drop)
             widget.dnd_bind("<<DragEnter>>", lambda _e: self._highlight_drop(True))
@@ -714,7 +614,8 @@ class SlidecutApp:
         self.grid_frame.bind(
             "<Configure>",
             lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind_all("<MouseWheel>", self._on_mousewheel)
+        self.canvas.bind("<Configure>", lambda e: self._schedule_reflow())
+        self.root.bind("<MouseWheel>", self._on_mousewheel, add="+")
 
         self.wait_overlay = theme.WaitOverlay(self.sheet_screen, self.fonts)
 
@@ -727,10 +628,9 @@ class SlidecutApp:
         row.pack(fill="x", padx=24, pady=(14, 8))
 
         left = tk.Frame(row, background=theme.SURFACE)
-        left.pack(side="left")
         ttk.Label(left, text="Marque onde cada corte começa",
                   style="Surface.TLabel").pack(anchor="w")
-        ttk.Label(left, text="Clique numa página para vê-la de perto. Dois cliques abrem maior.",
+        ttk.Label(left, text="Arraste para mover. Dois cliques abrem em tela cheia.",
                   style="SurfaceFaint.TLabel").pack(anchor="w")
 
         # As acoes vao a direita e o resumo desce para a faixa de baixo: quando
@@ -738,6 +638,7 @@ class SlidecutApp:
         # janelas mais estreitas.
         actions = tk.Frame(row, background=theme.SURFACE)
         actions.pack(side="right")
+        left.pack(side="left", fill="x", expand=True)
         self.suggest_button = theme.RoundedButton(
             actions, "Marcar pela cor", command=self._apply_suggestion,
             kind="quiet", fonts=self.fonts, background=theme.SURFACE)
@@ -751,18 +652,36 @@ class SlidecutApp:
             kind="danger", fonts=self.fonts, background=theme.SURFACE)
         self.clear_button.pack(side="left")
 
+        self._setup_editor(toolbar)
+        hints = {
+            "undo": "Desfazer a última alteração (Ctrl+Z)",
+            "redo": "Refazer uma alteração desfeita (Ctrl+Y)",
+            "merge": "Adicionar todas as páginas de outros arquivos ao fim deste projeto",
+            "save": "Retomar a edição depois (Ctrl+S). Mantenha os originais no mesmo local.",
+            "zoom": "Abrir em tela cheia (F11). Use as setas para navegar e Esc para voltar.",
+            "move": "Escolher a posição da página selecionada ou arrastar a miniatura",
+            "duplicate": "Inserir uma cópia logo após a página selecionada (Ctrl+D)",
+            "delete": "Remover do projeto sem alterar o arquivo original (Delete)",
+        }
+        for key, widget in self._tools.items():
+            Tooltip(widget, lambda k=key: hints[k], self.fonts.tiny)
+        Tooltip(self.matrix_button, lambda: "Use a cor da página selecionada para localizar cortes.", self.fonts.tiny)
+        Tooltip(self.suggest_button, lambda: "Recalcular os cortes pela cor mais frequente.", self.fonts.tiny)
         naming = tk.Frame(toolbar, background=theme.SURFACE_SUNK)
         naming.pack(fill="x")
         tk.Frame(naming, background=theme.EDGE_SOFT, height=1).pack(fill="x")
         inner = tk.Frame(naming, background=theme.SURFACE_SUNK)
         inner.pack(fill="x", padx=24, pady=10)
 
-        ttk.Label(inner, text="N O M E   D O S   A R Q U I V O S",
-                  style="SunkSection.TLabel").pack(side="left", padx=(0, 14))
+        if not self._compact:
+            ttk.Label(inner, text="NOME DOS ARQUIVOS",
+                      style="SunkSection.TLabel").pack(side="left", padx=(0, 14))
         ttk.Label(inner, text="Antes:", style="SunkMuted.TLabel").pack(side="left")
-        ttk.Entry(inner, textvariable=self.prefix_var, width=16).pack(side="left", padx=(6, 14))
+        self._prefix_box = ttk.Entry(inner, textvariable=self.prefix_var, width=9 if self._compact else 16)
+        self._prefix_box.pack(side="left", padx=(6, 14))
         ttk.Label(inner, text="Depois:", style="SunkMuted.TLabel").pack(side="left")
-        ttk.Entry(inner, textvariable=self.suffix_var, width=16).pack(side="left", padx=(6, 0))
+        self._suffix_box = ttk.Entry(inner, textvariable=self.suffix_var, width=9 if self._compact else 16)
+        self._suffix_box.pack(side="left", padx=(6, 0))
 
         # selectcolor era igual ao fundo: a caixinha marcada ficava invisivel,
         # e o texto cinza-claro sumia perto dos rotulos em negrito ao lado —
@@ -780,8 +699,8 @@ class SlidecutApp:
         self.summary_label = ttk.Label(inner, text="", style="SunkMuted.TLabel")
         self.summary_label.pack(side="right")
 
-        for var in (self.prefix_var, self.suffix_var):
-            var.trace_add("write", lambda *_a: self._on_naming_changed())
+        for var in (self.prefix_var, self.suffix_var, self.numbered_var):
+            var.trace_add("write", lambda *_a, v=var: self._on_naming_changed(v))
 
     def _build_inspector(self, parent: tk.Widget) -> None:
         """Painel lateral com a pagina aberta em tamanho grande.
@@ -795,8 +714,16 @@ class SlidecutApp:
         self.inspector.pack_propagate(False)
 
         tk.Frame(self.inspector, background=theme.EDGE, width=1).pack(side="left", fill="y")
-        inner = tk.Frame(self.inspector, background=theme.SURFACE)
-        inner.pack(fill="both", expand=True, padx=20, pady=16)
+        panel = self._inspect_view = tk.Canvas(self.inspector, bg=theme.SURFACE,
+                                                bd=0, highlightthickness=0)
+        scroll = ttk.Scrollbar(self.inspector, orient="vertical", command=panel.yview)
+        scroll.pack(side="right", fill="y")
+        panel.configure(yscrollcommand=scroll.set)
+        panel.pack(fill="both", expand=True)
+        inner = tk.Frame(panel, background=theme.SURFACE, padx=14, pady=12)
+        window = panel.create_window((0, 0), window=inner, anchor="nw")
+        panel.bind("<Configure>", lambda ev: panel.itemconfigure(window, width=ev.width))
+        inner.bind("<Configure>", lambda ev: panel.configure(scrollregion=panel.bbox("all")))
 
         head = tk.Frame(inner, background=theme.SURFACE)
         head.pack(fill="x")
@@ -872,7 +799,7 @@ class SlidecutApp:
         self.back_button.pack(side="left", padx=24, pady=13)
 
         self.sheet_status = ttk.Label(footer, text="", style="SurfaceMuted.TLabel")
-        self.sheet_status.pack(side="left")
+
 
         self.cut_button = theme.RoundedButton(
             footer, "GERAR OS CORTES", command=self._on_cut,
@@ -884,6 +811,13 @@ class SlidecutApp:
         self.open_button.configure(state="disabled")
         self.open_button.pack(side="right", pady=13)
 
+        self.single_button = theme.RoundedButton(
+            footer, "Exportar arquivo único", command=lambda: self._on_cut(single=True),
+            kind="quiet", fonts=self.fonts, background=theme.SURFACE)
+        self.single_button.pack(side="right", padx=8, pady=13)
+        Tooltip(self.single_button, lambda: "Juntar todas as páginas incluídas, ignorando as divisões.", self.fonts.tiny)
+        self.sheet_status.configure(width=1, wraplength=290)
+        self.sheet_status.pack(side="left", fill="x", expand=True)
         self.sheet_progress = ttk.Progressbar(
             footer, mode="indeterminate", style="Cut.Horizontal.TProgressbar", length=160)
 
@@ -931,9 +865,12 @@ class SlidecutApp:
         self.batch_mode_var = tk.StringVar(value="cortar")
         modes = ttk.Frame(self.batch_screen, style="Paper.TFrame", padding=(24, 4))
         modes.pack(fill="x")
-        ttk.Radiobutton(modes, text="Cortar cada arquivo",
+        ttk.Radiobutton(modes, text="Cortar em PDF",
                         value="cortar", variable=self.batch_mode_var,
                         command=self._on_batch_mode_changed).pack(side="left")
+        ttk.Radiobutton(modes, text="Cortar slides em PPT ou PPTX",
+                        value="slides", variable=self.batch_mode_var,
+                        command=self._on_batch_mode_changed).pack(side="left", padx=16)
         ttk.Radiobutton(modes, text="Só converter para PDF",
                         value="converter", variable=self.batch_mode_var,
                         command=self._on_batch_mode_changed).pack(side="left", padx=16)
@@ -983,8 +920,8 @@ class SlidecutApp:
         self._on_batch_mode_changed()
 
     def _on_batch_mode_changed(self) -> None:
-        if self.batch_mode_var.get() == "converter":
-            self.batch_layout_row.pack(fill="x")
+        if self.batch_mode_var.get() != "slides":
+            self.batch_layout_row.pack(fill="x", before=self.batch_listbox.master)
         else:
             self.batch_layout_row.pack_forget()
 
@@ -1060,7 +997,9 @@ class SlidecutApp:
             self._events.put(("batch_item", (index, total, source)))
 
         try:
-            if mode == "converter":
+            if mode == "slides":
+                results = project.batch_slides(files, Path(outdir), prefix, suffix, numbered, progress, item)
+            elif mode == "converter":
                 results = core.convert_batch(files, outdir, to="pdf", per_sheet=per_sheet,
                                              on_progress=progress, on_item=item)
             else:
@@ -1078,6 +1017,16 @@ class SlidecutApp:
     def _show_open(self) -> None:
         if self.busy:
             return
+        if self.sheet_screen.winfo_manager():
+            if not self._can_leave():
+                return
+            self._current = None
+            self._pages = ()
+            self._assets.clear()
+            self._reset_sheet()
+            self.document = None
+            self.header_file.configure(text=self.input_path.name if self.input_path else "")
+            self._on_mode_changed()
         self._hide_all_screens()
         self.open_screen.pack(fill="both", expand=True)
 
@@ -1089,40 +1038,40 @@ class SlidecutApp:
         if self.busy:
             return
         self._hide_all_screens()
+        self.batch_mode_var.set(self.mode_var.get())
+        self._on_batch_mode_changed()
         self.batch_screen.pack(fill="both", expand=True)
 
     def _on_mousewheel(self, event: tk.Event) -> None:
         if self.sheet_screen.winfo_ismapped():
-            self.canvas.yview_scroll(int(-event.delta / 120), "units")
+            view = self._inspect_view if str(event.widget).startswith(str(self.inspector)) else self.canvas
+            view.yview_scroll(int(-event.delta / 120), "units")
 
     # ------------------------------------------------------------- acoes
     def _set_input(self, path: Path) -> None:
-        self.input_path = path
-        self.chosen_label.configure(text=f"Selecionado: {path.name}")
+        self.input_path = path.resolve()
+        self.chosen_label.configure(text=path.name)
         self.header_file.configure(text=path.name)
         self.outdir_var.set(str(core.default_outdir(path)))
+        self._on_mode_changed()
 
     def _pick_input(self) -> None:
         if self.busy:
             return
-        chosen = filedialog.askopenfilename(title="Selecione o arquivo", filetypes=PRIMARY_TYPES)
+        chosen = filedialog.askopenfilename(title="Selecione o arquivo",
+                                              filetypes=PPT_TYPES if self.mode_var.get() == "slides" else PRIMARY_TYPES)
         if chosen:
             self._set_input(Path(chosen))
 
     def _on_mode_changed(self) -> None:
-        """No modo converter aparece o formato de saida; no corte, nao ha escolha."""
-        if self.mode_var.get() == "converter":
-            self.target_row.pack(anchor="w", pady=(6, 0))
-            self.analyse_button.configure(text="CONVERTER")
-        else:
-            self.target_row.pack_forget()
-            self.analyse_button.configure(text="ABRIR PÁGINAS")
+        home.on_mode_changed(self)
 
     def _on_target_changed(self, _event=None) -> None:
         rotulo = self.target_combo.get()
         for texto, valor in TARGET_CHOICES:
             if texto == rotulo:
                 self.target_var.set(valor)
+                self._on_mode_changed()
                 break
 
     def _on_layout_changed(self, _event=None) -> None:
@@ -1138,11 +1087,15 @@ class SlidecutApp:
     def _on_analyse(self) -> None:
         if self.busy:
             return
+        if self.input_path is None:
+            self._pick_input()
         source = self.input_path
         if source is None:
-            messagebox.showwarning(WINDOW_TITLE, "Escolha um arquivo primeiro.")
             return
 
+        if self.mode_var.get() == "slides":
+            self._start_prepare([source], True)
+            return
         if convert.needs_conversion(source):
             converter_name = convert.available_converter(source.suffix)
             if converter_name is None:
@@ -1154,6 +1107,9 @@ class SlidecutApp:
                 self.open_status.configure(text="Conversão cancelada.")
                 return
 
+        if self.mode_var.get() == "cortar":
+            self._start_prepare([source], False)
+            return
         self.open_status.configure(text="Preparando o arquivo...")
         self._set_busy(True)
         self.open_progress.pack(side="bottom", fill="x")
@@ -1168,7 +1124,33 @@ class SlidecutApp:
             ).start()
             return
 
-        threading.Thread(target=self._run_prepare, args=(source,), daemon=True).start()
+    def _on_pdf_editor(self) -> None:
+        if self.busy:
+            return
+        if self.input_path is None:
+            self._pick_input()
+        if self.input_path is None:
+            return
+        source = self.input_path
+        if source.suffix.lower() == ".pdf":
+            self._open_editor(source)
+            return
+        self._set_busy(True)
+        self.open_progress.pack(side="bottom", fill="x")
+        self.open_progress.start(12)
+        self.open_status.configure(text="Criando uma cópia em PDF para editar…")
+
+        def prepare_editor():
+            try:
+                folder = Path(tempfile.mkdtemp(dir=self.workdir))
+                self._events.put(("editor", convert.to_pdf(source, folder)))
+            except Exception as exc:
+                self._events.put(("error", str(exc)))
+        threading.Thread(target=prepare_editor, daemon=True).start()
+
+    def _open_editor(self, source: Path) -> None:
+        from .pdf_editor import open_editor
+        open_editor(self.root, source, Path(self.outdir_var.get()) if self.outdir_var.get() else self.input_path.parent)
 
     def _run_convert(self, source: Path, outdir: str, to: str, per_sheet: int) -> None:
         try:
@@ -1180,69 +1162,31 @@ class SlidecutApp:
         except Exception as exc:
             self._events.put(("error", str(exc)))
 
-    def _run_prepare(self, source: Path) -> None:
-        try:
-            document = core.prepare(
-                source, workdir=self.workdir,
-                on_progress=lambda msg: self._events.put(("status", msg)),
-            )
-            self._events.put(("prepared", document))
-
-            thumbnails = preview.render_thumbnails(document.pdf_path, width=THUMBNAIL_WIDTH)
-            try:
-                for thumb in thumbnails:
-                    self._events.put(("thumbnail", thumb))
-            finally:
-                thumbnails.close()
-            self._events.put(("thumbnails_done", document))
-        except Exception as exc:  # inclui erros de disco e de leitura fora do dominio
-            self._events.put(("error", str(exc)))
-
-    def _on_cut(self) -> None:
+    def _on_cut(self, single=False) -> None:
         if self.busy or self.document is None:
             return
-        dividers = [i for i, var in self.checkbox_vars.items() if var.get()]
-        if not dividers:
-            messagebox.showwarning(
-                WINDOW_TITLE, "Marque pelo menos uma página para começar um corte.")
+        plan = self._plan()
+        if not single and not any(p.cut for p in plan.state.pages):
+            messagebox.showinfo(WINDOW_TITLE, "Marque o início de um corte ou use Exportar arquivo único.")
             return
-
-        excluded = {i for i, var in self.keep_vars.items() if not var.get()}
-        if excluded and len(excluded) == len(self.cards):
-            messagebox.showwarning(
-                WINDOW_TITLE,
-                "Todas as páginas estão fora do corte. Marque pelo menos uma "
-                "para haver o que gravar.",
-            )
+        if not any(p.keep for p in plan.state.pages):
+            messagebox.showwarning(WINDOW_TITLE, "Inclua ao menos uma página para exportar.")
             return
-
+        outdir = Path(self.outdir_var.get()).expanduser() if self.outdir_var.get() else core.default_outdir(plan.source)
         self.open_button.configure(state="disabled")
         self._set_busy(True)
         self.sheet_progress.pack(side="right", padx=16)
         self.sheet_progress.start(12)
-        self.wait_overlay.show("Gerando os cortes...")
-        custom_titles = {i: self.title_vars[i].get() for i in dividers}
-        threading.Thread(
-            target=self._run_cut,
-            args=(self.document, dividers, self.outdir_var.get() or None,
-                  self.ascii_var.get(), custom_titles, self.per_sheet_var.get(),
-                  self.prefix_var.get(), self.suffix_var.get(), excluded,
-                  self.numbered_var.get()),
-            daemon=True,
-        ).start()
+        self.wait_overlay.show("Exportando arquivo único…" if single else "Gerando os cortes…")
 
-    def _run_cut(self, document, dividers, outdir, ascii_only, custom_titles,
-                 per_sheet=1, prefix="", suffix="", excluded=None, numbered=True) -> None:
-        try:
-            result = core.cut_at(
-                document, dividers, outdir=outdir, ascii_only=ascii_only,
-                custom_titles=custom_titles, per_sheet=per_sheet,
-                prefix=prefix, suffix=suffix, excluded_pages=excluded, numbered=numbered,
-                on_progress=lambda msg: self._events.put(("status", msg)),
-            )
-            self._events.put(("cut", result))
-        except Exception as exc:  # inclui falha de escrita e permissao negada
-            self._events.put(("error", str(exc)))
+        def export():
+            try:
+                result = project.export(plan, self._assets, outdir,
+                                        lambda msg: self._events.put(("status", msg)), single)
+                self._events.put(("cut", result))
+            except Exception as exc:
+                self._events.put(("error", str(exc)))
+        threading.Thread(target=export, daemon=True).start()
 
     def _on_open_outdir(self) -> None:
         if self.last_result is not None:
@@ -1260,6 +1204,7 @@ class SlidecutApp:
         self._placement.clear()
         self.thumbnail_images.clear()
         self._matrix_page = None
+        self._drag = self._drag_over = None
         self._focused = None
         self._keep_anchor = None
         self._inspect_image = None
@@ -1275,7 +1220,8 @@ class SlidecutApp:
         # tamanho de cada filho — numa folha de 145 paginas essa e a diferenca
         # entre meio segundo de travamento e nenhum.
         shell = tk.Frame(self.grid_frame, background=theme.EDGE,
-                         width=CARD_WIDTH, height=image.height() + CARD_EXTRA_HEIGHT)
+                         width=CARD_WIDTH, height=image.height() + self._extra_height)
+        shell.page_position = index
         shell.pack_propagate(False)
         shell.grid_propagate(False)
         body = tk.Frame(shell, background=theme.SURFACE)
@@ -1316,7 +1262,7 @@ class SlidecutApp:
                            wraplength=THUMBNAIL_WIDTH, justify="left", anchor="w")
         caption.pack(fill="x", pady=(6, 0))
 
-        name_row = tk.Frame(content, background=theme.SURFACE, height=NAME_ROW_HEIGHT)
+        name_row = tk.Frame(content, background=theme.SURFACE, height=max(NAME_ROW_HEIGHT, self.fonts.small.metrics("linespace") * 5))
         name_row.pack(fill="x", pady=(6, 0))
         name_row.pack_propagate(False)
         name_label = tk.Label(name_row, text="NOME DO ARQUIVO", font=self.fonts.section,
@@ -1334,7 +1280,7 @@ class SlidecutApp:
                                 background=theme.SURFACE, foreground=theme.SLATE_LIGHT,
                                 anchor="w", wraplength=THUMBNAIL_WIDTH, justify="left")
 
-        checked = tk.BooleanVar(value=index in self._suggested)
+        checked = tk.BooleanVar(value=self._pages[index].cut)
         self.checkbox_vars[index] = checked
         self.keep_vars[index] = keep
         self.title_vars[index] = title_var
@@ -1358,8 +1304,11 @@ class SlidecutApp:
         # marca de corte tem controle proprio, entao clicar para olhar nunca
         # mexe no que vai ser gerado.
         for widget in (body, content, holder, caption, thumb_label, number):
-            widget.bind("<Button-1>", lambda _e, i=index: self._focus_page(i))
-            widget.bind("<Double-Button-1>", lambda _e, i=index: self._focus_page(i, big=True))
+            widget.configure(cursor="hand2")
+            widget.bind("<Button-1>", lambda e, i=index: self._drag_start(e, i))
+            widget.bind("<B1-Motion>", self._drag_motion)
+            widget.bind("<ButtonRelease-1>", self._drag_end)
+            widget.bind("<Double-Button-1>", lambda _e, i=index: self._zoom(i))
         cut_tag.bind("<Button-1>", lambda _e, i=index: self._toggle(i))
         Tooltip(
             cut_tag,
@@ -1387,10 +1336,9 @@ class SlidecutApp:
 
         checked.trace_add("write", lambda *_a, i=index: self._on_check_changed(i))
         keep.trace_add("write", lambda *_a, i=index: self._on_keep_changed(i))
-        title_var.trace_add("write", lambda *_a, i=index: self._refresh_name_preview(i))
-        self._paint_card(index)
+        title_var.trace_add("write", lambda *_a, i=index: self._title_changed(i))
 
-    def _paint_card(self, index: int) -> None:
+    def _paint_card(self, index: int, *, preview_name: bool = True) -> None:
         """Marcado muda so a cor, nunca o tamanho: a grade nao pode saltar."""
         parts = self.cards[index]
         marked = self.checkbox_vars[index].get()
@@ -1433,7 +1381,8 @@ class SlidecutApp:
                 self._unmount_entry(index)
                 parts["name_value"].pack(fill="x", pady=(2, 0))
             parts["name_preview"].pack(fill="x")
-            self._refresh_name_preview(index)
+            if preview_name:
+                self._refresh_name_preview(index)
         else:
             self._unmount_entry(index)
             parts["name_label"].pack_forget()
@@ -1460,31 +1409,49 @@ class SlidecutApp:
             parts["entry"].destroy()
             parts["entry"] = None
 
-    def _refresh_name_preview(self, index: int) -> None:
+    def _refresh_name_preview(self, index: int, number: int | None = None) -> None:
         parts = self.cards.get(index)
         if parts is None or not self.checkbox_vars[index].get():
             return
-        marks = sorted(i for i, v in self.checkbox_vars.items() if v.get())
-        number = marks.index(index) + 1 if index in marks else 1
-        if marks and marks[0] > 0:
-            number += 1  # a abertura ocupa o numero 1
+        if number is None:
+            number = self._chapter_numbers().get(index, 0)
+        if not number:
+            parts["name_preview"].configure(text="Sem páginas para exportar")
+            return
         parts["name_preview"].configure(text=filename_preview(
             number, self.title_vars[index].get(),
             self.prefix_var.get(), self.suffix_var.get(), parts["fallback"],
-            numbered=self.numbered_var.get(),
+            numbered=self.numbered_var.get(), extension=self._output_extension(),
+            ascii_only=self.ascii_var.get(),
         ))
 
+    def _chapter_numbers(self):
+        cuts = sorted(i for i, v in self.checkbox_vars.items() if v.get())
+        if not cuts:
+            return {}
+        skip = {i for i, v in self.keep_vars.items() if not v.get()}
+        chapters = split.build_chapters(cuts, len(self.cards), [""] * len(cuts), skip)
+        return {ch.start: n for n, ch in enumerate(chapters, 1)}
+
     def _refresh_name_previews(self) -> None:
-        for index in list(self.cards):
-            self._refresh_name_preview(index)
+        numbers = self._chapter_numbers()
+        for index, var in self.checkbox_vars.items():
+            if var.get():
+                self._refresh_name_preview(index, numbers.get(index, 0))
 
     def _on_numbered_touched(self) -> None:
         self._refresh_name_previews()
 
-    def _on_naming_changed(self) -> None:
-        """Prefixo/sufixo mudou: so atualiza a previa. Numerar fica como o
-        usuario deixou — nao se mexe mais sozinho."""
-        self._refresh_name_previews()
+    def _on_naming_changed(self, var=None) -> None:
+        if not self._updating_marks:
+            self._refresh_name_previews()
+            self._record(None if var is self.numbered_var else str(var))
+
+    def _title_changed(self, index):
+        if not self._updating_marks:
+            self._refresh_name_preview(index)
+            self._schedule_reflow()
+            self._record(index)
 
     def _toggle(self, index: int) -> None:
         var = self.checkbox_vars.get(index)
@@ -1492,18 +1459,18 @@ class SlidecutApp:
             var.set(not var.get())
 
     def _on_check_changed(self, index: int) -> None:
-        self._paint_card(index)
+        if self._updating_marks:
+            return
+        self._paint_card(index, preview_name=False)
         self._refresh_summary()
         self._refresh_name_previews()
         self._schedule_reflow()
         if self._focused == index:
             self._refresh_inspector_actions()
+        self._record()
 
     def _on_keep_changed(self, index: int) -> None:
-        self._paint_card(index)
-        self._refresh_summary()
-        if self._focused == index:
-            self._refresh_inspector_actions()
+        self._on_check_changed(index)
 
     def _keep_box_clicked(self, index: int) -> None:
         """Guarda a pagina do ultimo clique simples em "fora do corte" — e a
@@ -1523,10 +1490,7 @@ class SlidecutApp:
         lo, hi = sorted((anchor, index))
         current = self.keep_vars[index]
         new_state = not current.get()
-        for page in range(lo, hi + 1):
-            var = self.keep_vars.get(page)
-            if var is not None:
-                var.set(new_state)
+        self._update_marks(keep={page: new_state for page in range(lo, hi + 1)})
         self._keep_anchor = index
         return "break"
 
@@ -1537,6 +1501,7 @@ class SlidecutApp:
             return
 
         previous, self._focused = self._focused, index
+        self._refresh_tools()
         if previous is not None and previous in self.cards:
             self._paint_card(previous)
         self._paint_card(index)
@@ -1552,8 +1517,13 @@ class SlidecutApp:
 
         width = preview.INSPECT_WIDTH if big else INSPECT_DOCKED_WIDTH
         try:
-            page = preview.render_page(self.document.pdf_path, index, width=width)
-            rgb = analyze.page_color(self.document.pdf_path, index)
+            p = self._pages[index]
+            asset = self._assets[p.source]
+            thumb = asset.thumbs[p.index]
+            width = min(width, max(32, int(390 * thumb.width / thumb.height)))
+            page = self._render(index, width)
+            self._inspect_view.yview_moveto(0)
+            rgb = asset.document.colors[p.index].rgb
         except (OSError, IndexError, SlidecutError):
             # Pagina que nao renderiza nao pode derrubar a tela inteira: a
             # grade continua utilizavel e o usuario segue marcando cortes.
@@ -1587,6 +1557,7 @@ class SlidecutApp:
     def _close_inspector(self) -> None:
         previous, self._focused = self._focused, None
         self.inspector.pack_forget()
+        self._refresh_tools()
         if previous is not None and previous in self.cards:
             self._paint_card(previous)
         self._schedule_reflow()
@@ -1620,34 +1591,17 @@ class SlidecutApp:
 
         index = self._focused
         self.wait_overlay.show("Aplicando o slide matriz...")
-        threading.Thread(target=self._run_matrix, args=(index,), daemon=True).start()
-
-    def _run_matrix(self, index: int) -> None:
-        """A leitura da cor sai da thread da janela: mesmo reaproveitando as
-        cores ja calculadas, renderizar a pagina escolhida leva um instante, e
-        a janela nao pode congelar nesse meio tempo."""
-        try:
-            rgb = analyze.page_color(self.document.pdf_path, index)
-            # colors=self.document.colors reaproveita o que prepare() ja
-            # calculou. Sem isso, find_dividers renderiza o PDF inteiro de novo
-            # do zero, pagina por pagina — foi o que travou o PC do usuario.
-            encontrados = analyze.find_dividers(
-                self.document.pdf_path, color=rgb, colors=self.document.colors)
-        except (OSError, IndexError, SlidecutError) as exc:
-            self._events.put(("matrix_failed", str(exc)))
-            return
-        self._events.put(("matrix_done", (index, rgb, encontrados)))
+        self._set_busy(True)
+        colors = project.colors_for(self._pages, self._assets)
+        rgb = colors[index].rgb
+        matches = analyze.find_dividers(self.document.source, color=rgb, colors=colors)
+        self._events.put(("matrix_done", (index, rgb, matches)))
 
     def _apply_matrix_result(self, index: int, rgb, encontrados) -> None:
+        self._set_busy(False)
         self.wait_overlay.hide()
-        self._matrix_page = index
         alvo = set(encontrados) or {index}
-        for page, var in self.checkbox_vars.items():
-            var.set(page in alvo)
-
-        for page in list(self.cards):
-            self._paint_card(page)
-        self._refresh_inspector_actions()
+        self._update_marks(cuts=alvo, matrix=index)
         self.sheet_status.configure(
             text=f"Slide matriz: página {index + 1} ({colour_hex(rgb)}) · "
                  f"{len(alvo)} corte(s) marcado(s)"
@@ -1659,7 +1613,9 @@ class SlidecutApp:
         self._reflow_job = self.root.after(REFLOW_DELAY_MS, self._reflow)
 
     def _columns(self) -> int:
-        width = max(self.canvas.winfo_width(), MIN_SIZE[0])
+        width = self.canvas.winfo_width()
+        if width <= 1:
+            width = MIN_SIZE[0]
         card_width = CARD_WIDTH + CARD_PAD * 2
         return max(1, (width - 40) // card_width)
 
@@ -1671,8 +1627,10 @@ class SlidecutApp:
         desprezivel) e aplicado em blocos, um pedaco por ciclo do Tk: a folha se
         reorganiza a vista e a janela nunca trava.
         """
+        if self._reflow_job is not None:
+            self.root.after_cancel(self._reflow_job)
         self._reflow_job = None
-        if not self.cards:
+        if not self.cards or (self.busy and self._current is None):
             return
 
         dividers = {i for i, var in self.checkbox_vars.items() if var.get()}
@@ -1681,11 +1639,16 @@ class SlidecutApp:
 
         moves: list[tuple[int, int, int]] = []
         row = 0
-        for slot, (number, first, last) in enumerate(ranges):
-            title = self.title_vars[first].get() if first in dividers else "Abertura"
+        numbers = self._chapter_numbers()
+        for slot, (_, first, last) in enumerate(ranges):
+            title = (self.title_vars[first].get() or self.cards[first]["fallback"]
+                     if first in dividers else "Abertura" if dividers else "Documento completo")
+            if len(title) > 48:
+                title = title[:47] + "…"
+            count = sum(self.keep_vars[i].get() for i in range(first, last + 1))
             band = self._band(slot)
-            self._fill_band(band, number, title, last - first + 1)
-            if band.grid_info().get("row") != row:
+            self._fill_band(band, numbers.get(first, 0), title, count)
+            if band.grid_info().get("row") != row or band.grid_info().get("columnspan") != columns:
                 band.grid(row=row, column=0, columnspan=columns, sticky="ew", pady=(14, 8))
             row += 1
 
@@ -1727,18 +1690,49 @@ class SlidecutApp:
 
     @staticmethod
     def _fill_band(band: ttk.Frame, number: int, title: str, pages: int) -> None:
-        band.number.configure(text=f"C O R T E  {number:02d}")  # type: ignore[attr-defined]
+        band.number.configure(text=f"CORTE  {number:02d}" if number else ("SEM CORTE" if pages else "FORA"))  # type: ignore[attr-defined]
         band.title.configure(text=title)  # type: ignore[attr-defined]
         band.count.configure(text=f"{pages} página(s)")  # type: ignore[attr-defined]
         if not band.winfo_ismapped():
             band.grid()
 
+    def _update_marks(self, *, cuts: set[int] | None = None,
+                      matrix: int | None = None, keep: dict[int, bool] | None = None) -> None:
+        """Substitui os cortes ou altera um intervalo sem recalcular a folha por página."""
+        changed: set[int] = set()
+        self._updating_marks = True
+        try:
+            if cuts is not None:
+                for page in (self._matrix_page, matrix):
+                    if page is not None:
+                        changed.add(page)
+                self._matrix_page = matrix
+                for page, var in self.checkbox_vars.items():
+                    if var.get() != (page in cuts):
+                        var.set(page in cuts)
+                        changed.add(page)
+            if keep is not None:
+                for page, value in keep.items():
+                    var = self.keep_vars.get(page)
+                    if var is not None and var.get() != value:
+                        var.set(value)
+                        changed.add(page)
+        finally:
+            self._updating_marks = False
+        for page in changed:
+            self._paint_card(page, preview_name=False)
+        self._refresh_name_previews()
+        self._schedule_reflow()
+        self._refresh_summary()
+        self._refresh_inspector_actions()
+        self._record()
+
     def _apply_suggestion(self) -> None:
         if self.document is None:
             return
-        suggested = set(self.document.suggested_dividers)
-        for index, var in self.checkbox_vars.items():
-            var.set(index in suggested)
+        suggested = set(project.suggested(self._pages, self._assets))
+        self._update_marks(cuts=suggested)
+        self.sheet_status.configure(text=f"Cor automática · {len(suggested)} corte(s) marcado(s)")
 
     def _clear_selection(self) -> None:
         """Tira tudo: marcas de corte, paginas fora do corte e o slide matriz.
@@ -1746,28 +1740,28 @@ class SlidecutApp:
         Um botao chamado "limpar marcacoes" que deixasse metade das marcas de pe
         seria pior do que nao existir — a saida tem de voltar ao estado inicial.
         """
-        self._matrix_page = None
-        for var in self.checkbox_vars.values():
-            var.set(False)
-        for var in self.keep_vars.values():
-            var.set(True)
-        for index in list(self.cards):
-            self._paint_card(index)
-        self._refresh_inspector_actions()
+        self._keep_anchor = None
+        self._update_marks(cuts=set(), keep=dict.fromkeys(self.keep_vars, True))
         self.sheet_status.configure(text="Marcações apagadas.")
 
     def _refresh_summary(self) -> None:
-        selected = sum(1 for var in self.checkbox_vars.values() if var.get())
+        selected = len(self._chapter_numbers())
         excluded = sum(1 for var in self.keep_vars.values() if not var.get())
         self.summary_label.configure(
-            text=selection_summary(selected, len(self.checkbox_vars), excluded))
+            text=f"{len(self.checkbox_vars)} páginas · {selected} arquivo(s)" +
+                 (f" · {excluded} fora do corte" if excluded else ""))
 
     # ---------------------------------------------------------- plumbing
     def _set_busy(self, busy: bool) -> None:
         """Trava a janela inteira: dois trabalhos gravariam no mesmo temporario."""
         self.busy = busy
+        if busy:
+            self.root.focus_set()
         state = "disabled" if busy else "normal"
         for widget in (
+            self._prefix_box, self._suffix_box, self.numbered_check,
+            *self.mode_buttons.values(), self.home_batch_button, self.project_button,
+            self.pdf_editor_button, self.single_button,
             self.analyse_button, self.cut_button, self.back_button,
             self.pick_input_button, self.pick_outdir_button,
             self.suggest_button, self.clear_button, self.batch_run_button,
@@ -1775,6 +1769,11 @@ class SlidecutApp:
             self.inspect_matrix_button,
         ):
             widget.configure(state=state)
+        for card in self.cards.values():
+            card["keep_box"].configure(state=state)
+            if card["entry"] is not None:
+                card["entry"].configure(state=state)
+        self._refresh_tools()
 
     def _stop_progress(self) -> None:
         for bar in (self.open_progress, self.sheet_progress):
@@ -1789,20 +1788,13 @@ class SlidecutApp:
                 if kind == "status":
                     self.open_status.configure(text=str(payload))
                     self.sheet_status.configure(text=str(payload))
-                elif kind == "prepared":
-                    self.document = payload
-                    self._suggested = set(payload.suggested_dividers)
-                    self._reset_sheet()
-                    self._show_sheet()
-                elif kind == "thumbnail":
-                    self._add_card(payload)
-                    self._refresh_summary()
-                elif kind == "thumbnails_done":
+                elif kind == "ready":
+                    self._ready(*payload)
+                elif kind == "editor":
                     self._set_busy(False)
                     self._stop_progress()
-                    self._reflow()
-                    self._refresh_summary()
-                    self.sheet_status.configure(text="")
+                    self.open_status.configure(text="PDF pronto para edição.")
+                    self._open_editor(payload)
                 elif kind == "batch_item":
                     # Unico responsavel por mover a barra: indice estruturado,
                     # nunca derivado de texto.
@@ -1830,6 +1822,7 @@ class SlidecutApp:
                     self.last_result = payload
                     self._set_busy(False)
                     self._stop_progress()
+                    self.sheet_status.configure(text=f"{len(payload.written)} arquivo(s) exportado(s)")
                     self.open_button.configure(state="normal")
                     messagebox.showinfo(WINDOW_TITLE, format_result_summary(payload))
                     # Abre a pasta sozinho, como o modo converter ja fazia:
@@ -1841,8 +1834,8 @@ class SlidecutApp:
                     self.wait_overlay.hide()
                     messagebox.showerror(
                         WINDOW_TITLE, f"Não consegui ler a cor desta página.\n\n{payload}")
-                elif kind == "update":
-                    self._show_update_notice(payload)
+                elif kind == "update_checked":
+                    self._finish_update_check(payload)
                 elif kind == "update_ready":
                     self._launch_installer(payload)
                 elif kind == "update_failed":
@@ -1863,24 +1856,51 @@ class SlidecutApp:
         except queue.Empty:
             pass
         finally:
-            self.root.after(30, self._drain_events)
+            self._event_job = self.root.after(30, self._drain_events)
 
     # ------------------------------------------------------- atualizacao
     def _check_for_update(self) -> None:
-        """Dispara a checagem numa thread — nunca pode travar a abertura do app."""
+        """Verifica ao iniciar e a cada seis horas enquanto a janela estiver aberta."""
+        self.root.after(UPDATE_INTERVAL_MS, self._check_for_update)
+        self._begin_update_check()
+
+    def _begin_update_check(self, manual: bool = False) -> None:
+        if self._updating or self.update_notice.winfo_manager():
+            return
+        if manual:
+            self._manual_check = True
+            self.check_button.configure(text="Verificando…", cursor="watch")
+        if self._checking:
+            return
+        self._checking = True
         threading.Thread(target=self._run_check_for_update, daemon=True).start()
 
     def _run_check_for_update(self) -> None:
-        result = updates.check_for_update(__version__)
-        if result is not None:
-            self._events.put(("update", result))
+        try:
+            result = updates.query_update(__version__)
+        except updates.UpdateCheckError as exc:
+            result = exc
+        self._events.put(("update_checked", result))
+
+    def _finish_update_check(self, result) -> None:
+        manual = self._manual_check
+        self._checking = self._manual_check = False
+        self.check_button.configure(text="Verificar atualização", cursor="hand2")
+        if isinstance(result, updates.UpdateAvailable):
+            self._show_update_notice(result)
+        elif manual:
+            if isinstance(result, updates.UpdateCheckError):
+                messagebox.showwarning("Verificar atualização", str(result))
+            else:
+                messagebox.showinfo("Verificar atualização", f"Você já usa a versão mais recente ({VERSION_LABEL}).")
 
     def _show_update_notice(self, result: "updates.UpdateAvailable") -> None:
         self._update_version = result.version
         self._update_url = result.url
         self._updating = False
         self.update_notice.configure(text=f"Nova versão disponível: v{result.version} →")
-        self.update_notice.pack(side="left", padx=(4, 0))
+        self.check_button.pack_forget()
+        self.update_notice.pack(side="right", padx=18, before=self.header_file)
 
     def _open_update_page(self) -> None:
         webbrowser.open(getattr(self, "_update_url", updates.RELEASES_URL))
@@ -1907,20 +1927,35 @@ class SlidecutApp:
         threading.Thread(target=self._run_download_update, args=(version,), daemon=True).start()
 
     def _run_download_update(self, version: str) -> None:
+        dest = None
         try:
             # Pasta propria, fora do workdir de trabalho: o workdir e apagado
             # ao fechar a janela, e o instalador continua lendo o proprio
             # .exe enquanto roda — nunca guardar ali algo que precisa
             # sobreviver ao fechamento do app.
-            dest = Path(tempfile.gettempdir()) / "slidecut-update"
+            dest = Path(tempfile.mkdtemp(prefix="slidecut-update-"))
             installer = updates.download_installer(version, dest)
             self._events.put(("update_ready", installer))
-        except updates.UpdateDownloadError as exc:
+        except (updates.UpdateDownloadError, OSError) as exc:
+            if dest is not None:
+                shutil.rmtree(dest, ignore_errors=True)
             self._events.put(("update_failed", str(exc)))
 
     def _launch_installer(self, installer_path: Path) -> None:
+        if (self.busy or self.root.grab_current() is not None or
+                (self.sheet_screen.winfo_manager() and not self._can_leave())):
+            self._updating = False
+            self.update_notice.configure(text="Atualização disponível • tentar de novo", cursor="hand2")
+            return
         try:
-            subprocess.Popen([str(installer_path)], close_fds=True)
+            try:
+                subprocess.Popen([str(installer_path)], close_fds=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 740 or sys.platform != "win32":
+                    raise
+                # O instalador do Inno pede elevação. O Windows apresenta o UAC
+                # ao usuário e a janela permanece aberta se ele cancelar.
+                os.startfile(str(installer_path), "runas")
         except OSError as exc:
             self._updating = False
             self.update_notice.configure(
@@ -1931,9 +1966,15 @@ class SlidecutApp:
                 f"Abra manualmente: {installer_path}",
             )
             return
+        self._saved = self._current
         self._on_close()
 
     def _on_close(self) -> None:
+        if self.busy:
+            messagebox.showinfo("Slidecut", "Aguarde a conclusão do trabalho em andamento.")
+            return
+        if self.sheet_screen.winfo_manager() and not self._can_leave():
+            return
         shutil.rmtree(self.workdir, ignore_errors=True)
         self.root.destroy()
 
@@ -1986,6 +2027,12 @@ def _apply_dpi_scaling(root: tk.Tk) -> None:
 def make_root() -> tk.Tk:
     """Raiz com suporte a arrastar arquivo quando a biblioteca estiver presente."""
     _enable_dpi_awareness()
+    if sys.platform == "win32":
+        import ctypes
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AlexMoreiraProductions.Slidecut")
+        except (AttributeError, OSError):
+            pass
     if TkinterDnD is not None:
         try:
             root = TkinterDnD.Tk()

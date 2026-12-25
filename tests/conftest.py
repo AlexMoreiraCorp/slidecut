@@ -8,6 +8,19 @@ import pytest
 from slidecut import office
 
 
+@pytest.fixture(scope="session")
+def root():
+    """Apenas um interpretador Tcl por processo, inclusive no editor PDF."""
+    import tkinter as tk
+    try:
+        window = tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"sem sessão gráfica: {exc}")
+    window.withdraw()
+    yield window
+    window.destroy()
+
+
 @pytest.fixture(autouse=True)
 def isolate_office(request, monkeypatch):
     """Impede que um teste abra o Microsoft Office de verdade sem querer.

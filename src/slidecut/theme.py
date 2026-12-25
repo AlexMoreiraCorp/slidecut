@@ -146,9 +146,10 @@ def rounded_rect_points(
 
 BUTTON_KINDS = {
     # (fundo, borda, texto) parado -> (fundo, borda, texto) sob o cursor
-    "primary": ((CUT, CUT, SURFACE), (CUT_DARK, CUT_DARK, SURFACE)),
+    "primary": ((CUT, CUT, INK), ("#E3AF27", CUT_DARK, INK)),
+    "action": ((INK, INK, SURFACE), (INK_LINE, INK_LINE, SURFACE)),
     "danger": ((DANGER_SOFT, DANGER, DANGER_DARK), (DANGER, DANGER, SURFACE)),
-    "focus": ((FOCUS_SOFT, FOCUS, FOCUS_DARK), (FOCUS, FOCUS, SURFACE)),
+    "focus": ((FOCUS_SOFT, FOCUS, FOCUS_DARK), (FOCUS_DARK, FOCUS_DARK, SURFACE)),
     "matrix": ((MATRIX_SOFT, MATRIX, MATRIX_DARK), (MATRIX, MATRIX, SURFACE)),
     "quiet": ((SURFACE, "#B9C4D0", INK), (SURFACE_SUNK, INK_LINE, INK)),
     "ghost": ((PAPER, PAPER, INK_LINE), (SURFACE, "#B9C4D0", INK)),
@@ -184,6 +185,8 @@ class RoundedButton(tk.Canvas):
         self._looks = BUTTON_KINDS.get(kind, BUTTON_KINDS["quiet"])
         self._enabled = True
         self._hovered = False
+        self._pressed = False
+        self._min_width, self._padx = min_width, padx
 
         width = max(min_width, self._font.measure(text) + padx * 2)
         height = self._font.metrics("linespace") + pady * 2
@@ -204,17 +207,21 @@ class RoundedButton(tk.Canvas):
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_press)
         self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<FocusIn>", self._repaint)
+        self.bind("<FocusOut>", self._repaint)
         self.bind("<Return>", lambda _e: self.invoke())
         self.bind("<space>", lambda _e: self.invoke())
         self._repaint()
 
     # -------------------------------------------------------------- estado
-    def _repaint(self) -> None:
+    def _repaint(self, _event=None) -> None:
         if not self._enabled:
             fill, border, ink = DISABLED_LOOK
         else:
             fill, border, ink = self._looks[1 if self._hovered else 0]
-        self.itemconfigure(self._shape, fill=fill, outline=border)
+        focused = self._enabled and str(self.tk.call("focus")) == str(self)
+        self.itemconfigure(self._shape, fill=fill, outline=FOCUS_DARK if focused else border,
+                           width=2 if focused else 1)
         self.itemconfigure(self._label, fill=ink)
 
     def _on_enter(self, _event=None) -> None:
@@ -226,14 +233,18 @@ class RoundedButton(tk.Canvas):
         self._repaint()
 
     def _on_press(self, _event=None) -> None:
-        if self._enabled:
+        if self._enabled and not self._pressed:
+            self._pressed = True
             self.move(self._label, 0, 1)
 
     def _on_release(self, _event=None) -> None:
-        if not self._enabled:
+        if not self._pressed:
             return
+        self._pressed = False
         self.move(self._label, 0, -1)
-        self.invoke()
+        if _event is None or (0 <= _event.x < self.winfo_width()
+                              and 0 <= _event.y < self.winfo_height()):
+            self.invoke()
 
     def invoke(self) -> None:
         if self._enabled and self._command is not None:
@@ -245,6 +256,11 @@ class RoundedButton(tk.Canvas):
         que este botao e desenhado a mao."""
         if "text" in kwargs:
             self._text = kwargs.pop("text")
+            width = max(self._min_width, self._font.measure(self._text) + self._padx * 2)
+            height = int(self.cget("height"))
+            super().configure(width=width)
+            self.coords(self._shape, *rounded_rect_points(1, 1, width - 1, height - 1, BUTTON_RADIUS))
+            self.coords(self._label, width / 2, height / 2 + int(self._pressed))
             self.itemconfigure(self._label, text=self._text)
         if "state" in kwargs:
             self._enabled = kwargs.pop("state") != "disabled"
@@ -394,6 +410,12 @@ def apply(root: tk.Misc, fonts: Fonts) -> ttk.Style:
         "Name.TEntry", fieldbackground=SURFACE, bordercolor=CUT, lightcolor=CUT,
         darkcolor=CUT, insertcolor=INK, padding=4,
     )
+    style.configure(
+        "TCombobox", background=SURFACE, arrowcolor=INK, bordercolor=EDGE,
+        lightcolor=SURFACE, darkcolor=SURFACE, padding=(6, 4),
+    )
+    style.map("TCombobox", fieldbackground=[("readonly", SURFACE)],
+              bordercolor=[("focus", FOCUS_DARK)], foreground=[("readonly", INK)])
 
     style.configure(
         "TCheckbutton", background=SURFACE, foreground=SLATE, focuscolor=CUT, font=fonts.body,

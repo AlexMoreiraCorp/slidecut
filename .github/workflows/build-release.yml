@@ -5,9 +5,8 @@ name: build-release
 # (pyinstaller --windowed + Inno Setup 6) so pode ser gerado no Windows, e nem
 # sempre quem mexe no codigo esta na frente de uma maquina Windows na hora.
 #
-# Disparo: push de uma tag "vX.Y.Z" (o normal), ou manual via
-# "Run workflow" informando a tag de um release ja existente (rascunho ou
-# nao) — util para reconstruir sem criar tag nova.
+# A tag dispara o build. Releases já públicas não são substituídas.
+# A execução manual exige o código da versão indicada.
 
 on:
   push:
@@ -22,8 +21,35 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.state.outputs.build }}
+    steps:
+      - id: state
+        name: Conferir a tag e preservar versões já publicadas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
+            echo 'Release já publicada. Nenhum arquivo será substituído.'
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
   build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,7 +115,10 @@ jobs:
         id: asset
         shell: pwsh
         run: |
-          $exe = Get-ChildItem dist\*.exe | Select-Object -First 1
+          $version = $env:RELEASE_TAG.Substring(1)
+          $packageVersion = python -c "from slidecut import __version__; print(__version__)"
+          if ($packageVersion -ne $version) { throw "A versão do aplicativo diverge da tag" }
+          $exe = Get-Item -LiteralPath "dist\slidecut-setup-$version.exe" -ErrorAction Stop
           $hashLine = "{0}  {1}" -f (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower(), $exe.Name
           $shaPath = "$($exe.FullName).sha256"
           Set-Content -Path $shaPath -Value $hashLine -Encoding ascii -NoNewline
@@ -101,7 +130,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "${{ github.event.inputs.tag }}"
-          if (-not $tag) { $tag = "${{ github.ref_name }}" }
-          gh release upload $tag "${{ steps.asset.outputs.exe_path }}" "${{ steps.asset.outputs.sha_path }}" --clobber --repo "${{ github.repository }}"
-          gh release edit $tag --draft=false --repo "${{ github.repository }}"
+          $tag = $env:RELEASE_TAG
+          $repo = $env:GITHUB_REPOSITORY
+          $draft = gh release view $tag --repo $repo --json isDraft --jq '.isDraft'
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --draft --verify-tag --title "Slidecut $tag" --generate-notes --repo $repo
+            if ($LASTEXITCODE -ne 0) { throw "Não foi possível criar o rascunho" }
+          } elseif ($draft -ne 'true') {
+            throw "Esta versão já foi publicada"
+          }
+          gh release upload $tag "${{ steps.asset.outputs.exe_path }}" "${{ steps.asset.outputs.sha_path }}" --repo $repo
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao enviar os arquivos da versão" }
+          gh release edit $tag --draft=false --repo $repo

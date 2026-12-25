@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import gc
 from pathlib import Path
+from threading import Lock
 from typing import Iterator
 
 from .errors import ConversionError
@@ -36,6 +37,8 @@ PROGID_BY_SUFFIX = {
 PPT_SAVE_AS_PDF = 32
 WORD_FORMAT_PDF = 17
 EXCEL_TYPE_PDF = 0
+_FORCE_DISABLE_MACROS = 3
+_SECURITY_LOCK = Lock()
 
 
 def can_convert(suffix: str) -> bool:
@@ -114,10 +117,23 @@ def _com_initialised() -> Iterator[None]:
         pythoncom.CoUninitialize()
 
 
+@contextlib.contextmanager
+def _no_macros(app) -> Iterator[None]:
+    """A opção pertence à sessão inteira. Restaure-a imediatamente após a abertura."""
+    with _SECURITY_LOCK:
+        security = app.AutomationSecurity
+        app.AutomationSecurity = _FORCE_DISABLE_MACROS
+        try:
+            yield
+        finally:
+            app.AutomationSecurity = security
+
+
 def _export_powerpoint(app, source: Path, target: Path, owns_app: bool) -> None:
-    presentation = app.Presentations.Open(
-        str(source), ReadOnly=True, Untitled=False, WithWindow=False
-    )
+    with _no_macros(app):
+        presentation = app.Presentations.Open(
+            str(source), ReadOnly=True, Untitled=False, WithWindow=False
+        )
     try:
         presentation.SaveAs(str(target), PPT_SAVE_AS_PDF)
     finally:
@@ -130,7 +146,8 @@ def _export_word(app, source: Path, target: Path, owns_app: bool) -> None:
         # Mexer nisso numa instancia do usuario esconderia a janela dele.
         app.Visible = False
         app.DisplayAlerts = False
-    document = app.Documents.Open(str(source), ReadOnly=True, AddToRecentFiles=False)
+    with _no_macros(app):
+        document = app.Documents.Open(str(source), ReadOnly=True, AddToRecentFiles=False)
     try:
         document.SaveAs2(str(target), FileFormat=WORD_FORMAT_PDF)
     finally:
@@ -142,7 +159,8 @@ def _export_excel(app, source: Path, target: Path, owns_app: bool) -> None:
     if owns_app:
         app.Visible = False
         app.DisplayAlerts = False
-    workbook = app.Workbooks.Open(str(source), ReadOnly=True, UpdateLinks=0)
+    with _no_macros(app):
+        workbook = app.Workbooks.Open(str(source), ReadOnly=True, UpdateLinks=0)
     try:
         workbook.ExportAsFixedFormat(EXCEL_TYPE_PDF, str(target))
     finally:

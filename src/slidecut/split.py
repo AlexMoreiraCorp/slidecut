@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -93,6 +94,26 @@ def _unique(name: str, used: set[str]) -> str:
     return unique
 
 
+@contextmanager
+def new_output(target: Path):
+    """Reserva um nome livre mesmo se outra exportação estiver em andamento."""
+    path = target
+    number = 1
+    while True:
+        try:
+            handle = path.open("xb")
+            break
+        except FileExistsError:
+            number += 1
+            path = target.with_name(f"{target.stem} ({number}){target.suffix}")
+    try:
+        with handle:
+            yield path, handle
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def write_chapters(
     pdf_path: str | Path, chapters: list[Chapter], outdir: str | Path, numbered: bool = True
 ) -> list[Path]:
@@ -120,8 +141,7 @@ def write_chapters(
 
             name = _unique(chapter.title, used)
             filename = f"{number:0{width}d} - {name}.pdf" if numbered else f"{name}.pdf"
-            target = outdir / filename
-            with target.open("wb") as handle:
+            with new_output(outdir / filename) as (target, handle):
                 writer.write(handle)
             written.append(target)
 

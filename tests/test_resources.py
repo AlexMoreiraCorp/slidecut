@@ -1,6 +1,20 @@
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
+from slidecut import __version__
 from slidecut import resources
+
+
+def test_versions_agree_across_application_package_and_installer():
+    root = Path(__file__).resolve().parents[1]
+    for file, pattern in (
+        ("pyproject.toml", r'^version\s*=\s*"([^"]+)"'),
+        ("installer/slidecut.iss", r'^#define AppVersion\s+"([^"]+)"'),
+    ):
+        content = (root / file).read_text(encoding="utf-8")
+        assert re.findall(pattern, content, re.MULTILINE) == [__version__]
 
 
 def test_icon_ships_with_the_package():

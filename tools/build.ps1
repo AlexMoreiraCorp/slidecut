@@ -23,6 +23,7 @@ if (-not (Test-Path $python)) { throw "ambiente virtual nao encontrado em $pytho
 
 Write-Host '==> Gerando o icone' -ForegroundColor Cyan
 & $python tools\make_icon.py
+if ($LASTEXITCODE -ne 0) { throw 'falha ao gerar o icone' }
 
 Write-Host '==> Rodando os testes' -ForegroundColor Cyan
 & $python -m pytest -q
@@ -46,6 +47,11 @@ if (-not $iscc) {
 Write-Host '==> Compilando o instalador' -ForegroundColor Cyan
 & $iscc installer\slidecut.iss
 if ($LASTEXITCODE -ne 0) { throw 'o Inno Setup falhou' }
+
+$version = & $python -c "from slidecut import __version__; print(__version__)"
+$setup = Get-Item -LiteralPath "dist\slidecut-setup-$version.exe" -ErrorAction Stop
+$sha = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+"$sha  $($setup.Name)" | Set-Content -LiteralPath "$($setup.FullName).sha256" -Encoding ascii -NoNewline
 
 Write-Host ''
 Write-Host 'Pronto:' -ForegroundColor Green
